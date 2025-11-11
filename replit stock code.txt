@@ -1,0 +1,1178 @@
+import streamlit as st
+import yfinance as yf
+import pandas as pd
+import plotly.graph_objects as go
+import plotly.express as px
+from datetime import datetime, timedelta
+import numpy as np
+
+# Page configuration
+st.set_page_config(
+    page_title="Wealthsimple Stock Analyzer",
+    page_icon="📈",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# Custom CSS for better mobile responsiveness
+st.markdown("""
+<style>
+    .main-header {
+        font-size: 2.5rem;
+        font-weight: 700;
+        color: #1f1f1f;
+        margin-bottom: 0.5rem;
+    }
+    .score-card {
+        padding: 1.5rem;
+        border-radius: 10px;
+        margin: 1rem 0;
+        text-align: center;
+    }
+    .metric-card {
+        padding: 1rem;
+        border-radius: 8px;
+        background-color: #f8f9fa;
+        margin: 0.5rem 0;
+    }
+    .green-score {
+        background-color: #d4edda;
+        color: #155724;
+    }
+    .yellow-score {
+        background-color: #fff3cd;
+        color: #856404;
+    }
+    .red-score {
+        background-color: #f8d7da;
+        color: #721c24;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+# Helper Functions
+def fetch_stock_data(symbol):
+    """Fetch stock data from Yahoo Finance"""
+    try:
+        stock = yf.Ticker(symbol)
+        info = stock.info
+        hist = stock.history(period="1y")
+        return stock, info, hist
+    except Exception as e:
+        st.error(f"Error fetching data for {symbol}: {str(e)}")
+        return None, None, None
+
+def calculate_score(info):
+    """Calculate investment score based on key metrics"""
+    score = 0
+    max_score = 100
+    reasons = []
+    
+    # P/E Ratio (20 points)
+    pe_ratio = info.get('forwardPE') or info.get('trailingPE')
+    if pe_ratio:
+        if 10 <= pe_ratio <= 20:
+            score += 20
+            reasons.append("✓ Healthy P/E ratio")
+        elif 5 <= pe_ratio < 10 or 20 < pe_ratio <= 25:
+            score += 10
+            reasons.append("○ Moderate P/E ratio")
+        else:
+            reasons.append("✗ P/E ratio outside ideal range")
+    
+    # Debt to Equity (20 points)
+    debt_to_equity = info.get('debtToEquity')
+    if debt_to_equity is not None:
+        if debt_to_equity < 50:
+            score += 20
+            reasons.append("✓ Low debt levels")
+        elif debt_to_equity < 100:
+            score += 10
+            reasons.append("○ Moderate debt levels")
+        else:
+            reasons.append("✗ High debt levels")
+    
+    # Profit Margins (20 points)
+    profit_margin = info.get('profitMargins')
+    if profit_margin:
+        if profit_margin > 0.15:
+            score += 20
+            reasons.append("✓ Strong profit margins")
+        elif profit_margin > 0.05:
+            score += 10
+            reasons.append("○ Moderate profit margins")
+        else:
+            reasons.append("✗ Low profit margins")
+    
+    # Revenue Growth (20 points)
+    revenue_growth = info.get('revenueGrowth')
+    if revenue_growth:
+        if revenue_growth > 0.15:
+            score += 20
+            reasons.append("✓ Strong revenue growth")
+        elif revenue_growth > 0:
+            score += 10
+            reasons.append("○ Positive revenue growth")
+        else:
+            reasons.append("✗ Declining revenue")
+    
+    # Dividend Yield (10 points)
+    dividend_yield = info.get('dividendYield')
+    if dividend_yield:
+        if dividend_yield > 0.03:
+            score += 10
+            reasons.append("✓ Attractive dividend yield")
+        elif dividend_yield > 0:
+            score += 5
+            reasons.append("○ Pays dividends")
+    
+    # Market Cap/Stability (10 points)
+    market_cap = info.get('marketCap')
+    if market_cap:
+        if market_cap > 10_000_000_000:  # > $10B
+            score += 10
+            reasons.append("✓ Large, stable company")
+        elif market_cap > 2_000_000_000:  # > $2B
+            score += 5
+            reasons.append("○ Mid-cap company")
+    
+    return score, reasons
+
+def get_score_rating(score):
+    """Convert score to rating"""
+    if score >= 70:
+        return "Strong Buy", "green-score", "🟢"
+    elif score >= 50:
+        return "Buy", "yellow-score", "🟡"
+    elif score >= 30:
+        return "Hold", "yellow-score", "🟡"
+    else:
+        return "Avoid", "red-score", "🔴"
+
+def format_large_number(num):
+    """Format large numbers for display"""
+    if num is None:
+        return "N/A"
+    if num >= 1_000_000_000_000:
+        return f"${num/1_000_000_000_000:.2f}T"
+    elif num >= 1_000_000_000:
+        return f"${num/1_000_000_000:.2f}B"
+    elif num >= 1_000_000:
+        return f"${num/1_000_000:.2f}M"
+    else:
+        return f"${num:,.2f}"
+
+def create_price_chart(hist, symbol, show_volume=False):
+    """Create interactive price chart with optional volume overlay"""
+    from plotly.subplots import make_subplots
+    
+    if show_volume:
+        # Create subplot with volume
+        fig = make_subplots(
+            rows=2, cols=1,
+            shared_xaxes=True,
+            vertical_spacing=0.03,
+            row_heights=[0.7, 0.3],
+            subplot_titles=(f"{symbol} - Price", "Volume")
+        )
+        
+        # Price trace
+        fig.add_trace(
+            go.Scatter(
+                x=hist.index,
+                y=hist['Close'],
+                mode='lines',
+                name='Close Price',
+                line=dict(color='#00D4AA', width=2),
+                fill='tozeroy',
+                fillcolor='rgba(0, 212, 170, 0.1)'
+            ),
+            row=1, col=1
+        )
+        
+        # Volume trace
+        colors = ['red' if hist['Close'].iloc[i] < hist['Open'].iloc[i] else 'green' 
+                  for i in range(len(hist))]
+        
+        fig.add_trace(
+            go.Bar(
+                x=hist.index,
+                y=hist['Volume'],
+                name='Volume',
+                marker=dict(color=colors, opacity=0.5)
+            ),
+            row=2, col=1
+        )
+        
+        fig.update_xaxes(title_text="Date", row=2, col=1)
+        fig.update_yaxes(title_text="Price (USD/CAD)", row=1, col=1)
+        fig.update_yaxes(title_text="Volume", row=2, col=1)
+        
+        fig.update_layout(
+            hovermode='x unified',
+            template='plotly_white',
+            height=500,
+            margin=dict(l=0, r=0, t=40, b=0),
+            showlegend=True
+        )
+    else:
+        # Simple price chart without volume
+        fig = go.Figure()
+        
+        fig.add_trace(go.Scatter(
+            x=hist.index,
+            y=hist['Close'],
+            mode='lines',
+            name='Close Price',
+            line=dict(color='#00D4AA', width=2),
+            fill='tozeroy',
+            fillcolor='rgba(0, 212, 170, 0.1)'
+        ))
+        
+        fig.update_layout(
+            title=f"{symbol} - 1 Year Price History",
+            xaxis_title="Date",
+            yaxis_title="Price (USD/CAD)",
+            hovermode='x unified',
+            template='plotly_white',
+            height=400,
+            margin=dict(l=0, r=0, t=40, b=0)
+        )
+    
+    return fig
+
+def create_metrics_dataframe(info, eps_growth=None):
+    """Create a DataFrame with key metrics"""
+    metrics = {
+        'Metric': [],
+        'Value': []
+    }
+    
+    # Current Price
+    current_price = info.get('currentPrice') or info.get('regularMarketPrice')
+    metrics['Metric'].append('Current Price')
+    metrics['Value'].append(f"${current_price:.2f}" if current_price else "N/A")
+    
+    # Market Cap
+    metrics['Metric'].append('Market Cap')
+    metrics['Value'].append(format_large_number(info.get('marketCap')))
+    
+    # P/E Ratio
+    pe_ratio = info.get('forwardPE') or info.get('trailingPE')
+    metrics['Metric'].append('P/E Ratio')
+    metrics['Value'].append(f"{pe_ratio:.2f}" if pe_ratio else "N/A")
+    
+    # EPS
+    eps = info.get('trailingEps')
+    metrics['Metric'].append('EPS (TTM)')
+    metrics['Value'].append(f"${eps:.2f}" if eps else "N/A")
+    
+    # EPS Growth
+    metrics['Metric'].append('EPS Growth (YoY)')
+    if eps_growth is not None:
+        metrics['Value'].append(f"{eps_growth:.2f}%")
+    else:
+        # Try to get earnings growth from info
+        earnings_growth = info.get('earningsGrowth')
+        if earnings_growth is not None:
+            metrics['Value'].append(f"{earnings_growth*100:.2f}%")
+        else:
+            metrics['Value'].append("N/A")
+    
+    # Debt to Equity
+    debt_to_equity = info.get('debtToEquity')
+    metrics['Metric'].append('Debt to Equity')
+    metrics['Value'].append(f"{debt_to_equity:.2f}" if debt_to_equity else "N/A")
+    
+    # Profit Margin
+    profit_margin = info.get('profitMargins')
+    metrics['Metric'].append('Profit Margin')
+    metrics['Value'].append(f"{profit_margin*100:.2f}%" if profit_margin else "N/A")
+    
+    # Revenue Growth
+    revenue_growth = info.get('revenueGrowth')
+    metrics['Metric'].append('Revenue Growth')
+    metrics['Value'].append(f"{revenue_growth*100:.2f}%" if revenue_growth else "N/A")
+    
+    # 52 Week High/Low
+    high_52 = info.get('fiftyTwoWeekHigh')
+    low_52 = info.get('fiftyTwoWeekLow')
+    metrics['Metric'].append('52-Week Range')
+    metrics['Value'].append(f"${low_52:.2f} - ${high_52:.2f}" if high_52 and low_52 else "N/A")
+    
+    # Beta
+    beta = info.get('beta')
+    metrics['Metric'].append('Beta')
+    metrics['Value'].append(f"{beta:.2f}" if beta else "N/A")
+    
+    return pd.DataFrame(metrics)
+
+def calculate_eps_growth(stock):
+    """Calculate EPS growth from historical data"""
+    try:
+        financials = stock.financials
+        if financials is not None and not financials.empty:
+            # Get net income data
+            if 'Net Income' in financials.index:
+                net_income = financials.loc['Net Income']
+                if len(net_income) >= 2:
+                    # Calculate growth between most recent two periods
+                    recent = net_income.iloc[0]
+                    previous = net_income.iloc[1]
+                    if previous != 0 and not pd.isna(recent) and not pd.isna(previous):
+                        growth = ((recent - previous) / abs(previous)) * 100
+                        return growth
+        return None
+    except:
+        return None
+
+def create_dividend_analysis(info):
+    """Create dividend analysis section"""
+    dividend_yield = info.get('dividendYield')
+    dividend_rate = info.get('dividendRate')
+    payout_ratio = info.get('payoutRatio')
+    
+    if not dividend_yield:
+        return None
+    
+    div_data = {
+        'Metric': ['Dividend Yield', 'Annual Dividend', 'Payout Ratio', 'Ex-Dividend Date'],
+        'Value': [
+            f"{dividend_yield*100:.2f}%" if dividend_yield else "N/A",
+            f"${dividend_rate:.2f}" if dividend_rate else "N/A",
+            f"{payout_ratio*100:.2f}%" if payout_ratio else "N/A",
+            info.get('exDividendDate', 'N/A')
+        ]
+    }
+    
+    return pd.DataFrame(div_data)
+
+@st.cache_data(ttl=3600)
+def fetch_sector_performance():
+    """Fetch sector ETF performance for comparison"""
+    sector_etfs = {
+        'Technology': 'XLK',
+        'Healthcare': 'XLV',
+        'Financial Services': 'XLF',
+        'Consumer Cyclical': 'XLY',
+        'Communication Services': 'XLC',
+        'Industrials': 'XLI',
+        'Energy': 'XLE',
+        'Utilities': 'XLU',
+        'Real Estate': 'XLRE',
+        'Consumer Defensive': 'XLP',
+        'Basic Materials': 'XLB'
+    }
+    
+    sector_performance = {}
+    
+    for sector, etf in sector_etfs.items():
+        try:
+            ticker = yf.Ticker(etf)
+            hist = ticker.history(period="1y")
+            if not hist.empty:
+                # Calculate 1-year return
+                start_price = hist['Close'].iloc[0]
+                end_price = hist['Close'].iloc[-1]
+                return_pct = ((end_price - start_price) / start_price) * 100
+                sector_performance[sector] = return_pct
+        except:
+            continue
+    
+    return sector_performance
+
+def create_sector_comparison_chart(sector_performance, current_sector):
+    """Create sector performance comparison chart"""
+    if not sector_performance:
+        return None
+    
+    sectors = list(sector_performance.keys())
+    returns = list(sector_performance.values())
+    
+    # Create color array - highlight current sector
+    colors = ['#00D4AA' if sector == current_sector else '#B8B8B8' for sector in sectors]
+    
+    fig = go.Figure(data=[
+        go.Bar(
+            x=returns,
+            y=sectors,
+            orientation='h',
+            marker=dict(color=colors),
+            text=[f"{r:.1f}%" for r in returns],
+            textposition='outside'
+        )
+    ])
+    
+    fig.update_layout(
+        title="Sector Performance Comparison (1-Year Returns)",
+        xaxis_title="Return (%)",
+        yaxis_title="Sector",
+        template='plotly_white',
+        height=500,
+        margin=dict(l=0, r=50, t=40, b=0),
+        showlegend=False
+    )
+    
+    return fig
+
+def calculate_sma(data, window):
+    """Calculate Simple Moving Average"""
+    return data.rolling(window=window).mean()
+
+def calculate_rsi(data, period=14):
+    """Calculate Relative Strength Index"""
+    delta = data.diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
+    rs = gain / loss
+    rsi = 100 - (100 / (1 + rs))
+    return rsi
+
+def calculate_macd(data, fast=12, slow=26, signal=9):
+    """Calculate MACD (Moving Average Convergence Divergence)"""
+    ema_fast = data.ewm(span=fast, adjust=False).mean()
+    ema_slow = data.ewm(span=slow, adjust=False).mean()
+    macd_line = ema_fast - ema_slow
+    signal_line = macd_line.ewm(span=signal, adjust=False).mean()
+    histogram = macd_line - signal_line
+    return macd_line, signal_line, histogram
+
+def create_candlestick_chart(hist, symbol, show_volume=False):
+    """Create candlestick chart for OHLC analysis with optional volume"""
+    from plotly.subplots import make_subplots
+    
+    if show_volume:
+        # Create subplot with volume
+        fig = make_subplots(
+            rows=2, cols=1,
+            shared_xaxes=True,
+            vertical_spacing=0.03,
+            row_heights=[0.7, 0.3],
+            subplot_titles=(f"{symbol} - Candlestick", "Volume")
+        )
+        
+        # Candlestick trace
+        fig.add_trace(
+            go.Candlestick(
+                x=hist.index,
+                open=hist['Open'],
+                high=hist['High'],
+                low=hist['Low'],
+                close=hist['Close'],
+                name='OHLC'
+            ),
+            row=1, col=1
+        )
+        
+        # Volume trace
+        colors = ['red' if hist['Close'].iloc[i] < hist['Open'].iloc[i] else 'green' 
+                  for i in range(len(hist))]
+        
+        fig.add_trace(
+            go.Bar(
+                x=hist.index,
+                y=hist['Volume'],
+                name='Volume',
+                marker=dict(color=colors, opacity=0.5)
+            ),
+            row=2, col=1
+        )
+        
+        fig.update_xaxes(title_text="Date", row=2, col=1)
+        fig.update_yaxes(title_text="Price (USD/CAD)", row=1, col=1)
+        fig.update_yaxes(title_text="Volume", row=2, col=1)
+        
+        fig.update_layout(
+            template='plotly_white',
+            height=600,
+            xaxis_rangeslider_visible=False,
+            showlegend=True
+        )
+    else:
+        # Simple candlestick without volume
+        fig = go.Figure(data=[go.Candlestick(
+            x=hist.index,
+            open=hist['Open'],
+            high=hist['High'],
+            low=hist['Low'],
+            close=hist['Close'],
+            name='OHLC'
+        )])
+        
+        fig.update_layout(
+            title=f"{symbol} - Candlestick Chart",
+            xaxis_title="Date",
+            yaxis_title="Price (USD/CAD)",
+            template='plotly_white',
+            height=500,
+            xaxis_rangeslider_visible=False
+        )
+    
+    return fig
+
+def create_technical_indicators_chart(hist):
+    """Create technical indicators chart with subplots"""
+    from plotly.subplots import make_subplots
+    
+    # Calculate indicators
+    sma_50 = calculate_sma(hist['Close'], 50)
+    sma_200 = calculate_sma(hist['Close'], 200)
+    rsi = calculate_rsi(hist['Close'])
+    macd_line, signal_line, histogram = calculate_macd(hist['Close'])
+    
+    # Create subplots
+    fig = make_subplots(
+        rows=3, cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.05,
+        row_heights=[0.5, 0.25, 0.25],
+        subplot_titles=("Price with Moving Averages", "RSI", "MACD")
+    )
+    
+    # Price and SMAs
+    fig.add_trace(
+        go.Scatter(x=hist.index, y=hist['Close'], name='Close', line=dict(color='#00D4AA', width=2)),
+        row=1, col=1
+    )
+    fig.add_trace(
+        go.Scatter(x=hist.index, y=sma_50, name='SMA 50', line=dict(color='orange', width=1.5)),
+        row=1, col=1
+    )
+    fig.add_trace(
+        go.Scatter(x=hist.index, y=sma_200, name='SMA 200', line=dict(color='red', width=1.5)),
+        row=1, col=1
+    )
+    
+    # RSI
+    fig.add_trace(
+        go.Scatter(x=hist.index, y=rsi, name='RSI', line=dict(color='purple', width=2)),
+        row=2, col=1
+    )
+    # Add RSI reference lines
+    fig.add_hline(y=70, line_dash="dash", line_color="red", opacity=0.5, row=2, col=1)
+    fig.add_hline(y=30, line_dash="dash", line_color="green", opacity=0.5, row=2, col=1)
+    
+    # MACD
+    fig.add_trace(
+        go.Scatter(x=hist.index, y=macd_line, name='MACD', line=dict(color='blue', width=2)),
+        row=3, col=1
+    )
+    fig.add_trace(
+        go.Scatter(x=hist.index, y=signal_line, name='Signal', line=dict(color='orange', width=2)),
+        row=3, col=1
+    )
+    fig.add_trace(
+        go.Bar(x=hist.index, y=histogram, name='Histogram', marker=dict(color='gray', opacity=0.5)),
+        row=3, col=1
+    )
+    
+    # Update axes
+    fig.update_yaxes(title_text="Price", row=1, col=1)
+    fig.update_yaxes(title_text="RSI", row=2, col=1, range=[0, 100])
+    fig.update_yaxes(title_text="MACD", row=3, col=1)
+    fig.update_xaxes(title_text="Date", row=3, col=1)
+    
+    fig.update_layout(
+        height=800,
+        template='plotly_white',
+        hovermode='x unified',
+        showlegend=True,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+    )
+    
+    return fig
+
+# Sidebar
+st.sidebar.title("📊 Stock Analyzer")
+st.sidebar.markdown("### For Wealthsimple Users")
+
+# Analysis mode selection
+analysis_mode = st.sidebar.radio(
+    "Analysis Mode",
+    ["Single Stock", "Compare Stocks"],
+    help="Choose between analyzing one stock or comparing multiple stocks"
+)
+
+st.sidebar.markdown("---")
+
+if analysis_mode == "Single Stock":
+    # Popular stocks
+    st.sidebar.markdown("#### Popular Stocks")
+    popular_stocks = {
+        "Canadian Stocks": ["TD.TO", "RY.TO", "ENB.TO", "CNR.TO", "SHOP.TO", "BMO.TO"],
+        "US Tech": ["AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META"],
+        "US Blue Chip": ["JPM", "JNJ", "PG", "KO", "DIS", "WMT"]
+    }
+    
+    selected_category = st.sidebar.selectbox("Select Category", list(popular_stocks.keys()))
+    quick_pick = st.sidebar.selectbox("Quick Pick", popular_stocks[selected_category])
+    
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("#### Custom Symbol")
+    custom_symbol = st.sidebar.text_input("Enter Stock Symbol", value="", placeholder="e.g., AAPL or TD.TO").upper()
+    
+    # Determine which symbol to use
+    symbol = custom_symbol if custom_symbol else quick_pick
+    compare_symbols = None
+    
+    # Analysis button
+    analyze_button = st.sidebar.button("🔍 Analyze Stock", type="primary", use_container_width=True)
+else:
+    # Multi-stock comparison
+    st.sidebar.markdown("#### Enter Stock Symbols")
+    st.sidebar.markdown("Add 2-4 stocks to compare")
+    
+    compare_symbol_1 = st.sidebar.text_input("Stock 1", value="AAPL", placeholder="e.g., AAPL").upper()
+    compare_symbol_2 = st.sidebar.text_input("Stock 2", value="MSFT", placeholder="e.g., MSFT").upper()
+    compare_symbol_3 = st.sidebar.text_input("Stock 3 (optional)", value="", placeholder="e.g., GOOGL").upper()
+    compare_symbol_4 = st.sidebar.text_input("Stock 4 (optional)", value="", placeholder="e.g., AMZN").upper()
+    
+    compare_symbols = [s for s in [compare_symbol_1, compare_symbol_2, compare_symbol_3, compare_symbol_4] if s]
+    symbol = None
+    
+    # Compare button
+    analyze_button = st.sidebar.button("📊 Compare Stocks", type="primary", use_container_width=True)
+
+st.sidebar.markdown("---")
+st.sidebar.markdown("#### About")
+st.sidebar.info("""
+This tool analyzes stocks available on Wealthsimple using real-time data from Yahoo Finance.
+                
+**Features:**
+- Investment scoring system
+- Key financial metrics
+- Sector analysis
+- Dividend information
+- Risk indicators
+""")
+
+# Main Content
+st.markdown('<p class="main-header">🎯 Wealthsimple Stock Analyzer</p>', unsafe_allow_html=True)
+st.markdown("Analyze stocks and identify investment opportunities with real-time data and simple scoring.")
+
+if analyze_button and symbol:
+    with st.spinner(f"Analyzing {symbol}..."):
+        stock, info, hist = fetch_stock_data(symbol)
+        
+        if info and hist is not None and not hist.empty:
+            # Company Header
+            company_name = info.get('longName', symbol)
+            sector = info.get('sector', 'N/A')
+            industry = info.get('industry', 'N/A')
+            
+            st.markdown(f"## {company_name} ({symbol})")
+            col1, col2 = st.columns(2)
+            with col1:
+                st.markdown(f"**Sector:** {sector}")
+            with col2:
+                st.markdown(f"**Industry:** {industry}")
+            
+            # Company Information Section
+            with st.expander("ℹ️ Company Information", expanded=False):
+                st.markdown("### About the Company")
+                
+                # Business Summary
+                business_summary = info.get('longBusinessSummary', 'N/A')
+                if business_summary and business_summary != 'N/A':
+                    st.markdown(business_summary)
+                else:
+                    st.info("Business summary not available for this stock.")
+                
+                st.markdown("---")
+                
+                # Company Details
+                col1, col2, col3 = st.columns(3)
+                
+                with col1:
+                    st.markdown("**📍 Location**")
+                    city = info.get('city', 'N/A')
+                    state = info.get('state', '')
+                    country = info.get('country', 'N/A')
+                    location = f"{city}, {state} {country}".strip(", ")
+                    st.markdown(location if location else "N/A")
+                    
+                    st.markdown("**👥 Employees**")
+                    employees = info.get('fullTimeEmployees', 'N/A')
+                    st.markdown(f"{employees:,}" if isinstance(employees, (int, float)) else employees)
+                
+                with col2:
+                    st.markdown("**🌐 Website**")
+                    website = info.get('website', 'N/A')
+                    if website and website != 'N/A':
+                        st.markdown(f"[{website}]({website})")
+                    else:
+                        st.markdown("N/A")
+                    
+                    st.markdown("**📞 Phone**")
+                    phone = info.get('phone', 'N/A')
+                    st.markdown(phone)
+                
+                with col3:
+                    st.markdown("**💼 CEO**")
+                    # Try to get CEO from company officers
+                    officers = info.get('companyOfficers', [])
+                    ceo = "N/A"
+                    if officers and len(officers) > 0:
+                        for officer in officers:
+                            if 'CEO' in officer.get('title', '').upper() or officer.get('title', '').upper().startswith('CHIEF EXECUTIVE'):
+                                ceo = officer.get('name', 'N/A')
+                                break
+                        if ceo == "N/A" and officers:
+                            ceo = officers[0].get('name', 'N/A')
+                    st.markdown(ceo)
+                    
+                    st.markdown("**📅 Founded**")
+                    # yfinance doesn't always have founding date, show if available
+                    st.markdown("N/A")
+            
+            st.markdown("---")
+            
+            # Investment Score
+            score, reasons = calculate_score(info)
+            rating, color_class, emoji = get_score_rating(score)
+            
+            st.markdown("### 📊 Investment Score")
+            col1, col2, col3 = st.columns([1, 2, 2])
+            
+            with col1:
+                st.markdown(f"""
+                <div class="score-card {color_class}">
+                    <h1>{emoji}</h1>
+                    <h2>{score}/100</h2>
+                    <h3>{rating}</h3>
+                </div>
+                """, unsafe_allow_html=True)
+            
+            with col2:
+                st.markdown("#### Score Breakdown")
+                for reason in reasons:
+                    st.markdown(reason)
+            
+            with col3:
+                st.markdown("#### Risk Level")
+                beta = info.get('beta', 1)
+                if beta < 0.8:
+                    risk_level = "🟢 Low Risk"
+                    risk_desc = "Lower volatility than market average"
+                elif beta <= 1.2:
+                    risk_level = "🟡 Moderate Risk"
+                    risk_desc = "Similar volatility to market average"
+                else:
+                    risk_level = "🔴 High Risk"
+                    risk_desc = "Higher volatility than market average"
+                
+                st.markdown(f"**{risk_level}**")
+                st.markdown(f"*{risk_desc}*")
+                st.markdown(f"Beta: {beta:.2f}" if beta else "Beta: N/A")
+            
+            st.markdown("---")
+            
+            # Key Metrics
+            st.markdown("### 📈 Key Financial Metrics")
+            
+            # Calculate EPS growth
+            eps_growth = calculate_eps_growth(stock)
+            metrics_df = create_metrics_dataframe(info, eps_growth)
+            
+            col1, col2 = st.columns(2)
+            with col1:
+                st.dataframe(metrics_df, hide_index=True, use_container_width=True)
+            
+            with col2:
+                # Price Chart with options
+                if not hist.empty:
+                    col_a, col_b, col_c = st.columns([2, 1, 1])
+                    with col_b:
+                        show_volume = st.checkbox("📊 Volume", value=False, key="single_volume_toggle")
+                    with col_c:
+                        use_candlestick = st.checkbox("🕯️ Candles", value=False, key="candlestick_toggle")
+                    
+                    if use_candlestick:
+                        candlestick_chart = create_candlestick_chart(hist, symbol, show_volume=show_volume)
+                        st.plotly_chart(candlestick_chart, use_container_width=True)
+                    else:
+                        price_chart = create_price_chart(hist, symbol, show_volume=show_volume)
+                        st.plotly_chart(price_chart, use_container_width=True)
+            
+            st.markdown("---")
+            
+            # Dividend Analysis
+            dividend_df = create_dividend_analysis(info)
+            if dividend_df is not None:
+                st.markdown("### 💰 Dividend Analysis")
+                col1, col2 = st.columns([1, 2])
+                
+                with col1:
+                    st.dataframe(dividend_df, hide_index=True, use_container_width=True)
+                
+                with col2:
+                    dividend_yield = info.get('dividendYield', 0) * 100
+                    if dividend_yield > 4:
+                        st.success("🟢 High dividend yield - great for income investors")
+                    elif dividend_yield > 2:
+                        st.info("🟡 Moderate dividend yield")
+                    else:
+                        st.warning("🟡 Low dividend yield")
+                    
+                    payout_ratio = info.get('payoutRatio')
+                    if payout_ratio:
+                        if payout_ratio < 0.6:
+                            st.success(f"✓ Sustainable payout ratio ({payout_ratio*100:.1f}%)")
+                        elif payout_ratio < 0.8:
+                            st.warning(f"⚠ Moderate payout ratio ({payout_ratio*100:.1f}%)")
+                        else:
+                            st.error(f"⚠ High payout ratio ({payout_ratio*100:.1f}%) - may not be sustainable")
+                
+                st.markdown("---")
+            
+            # Sector Comparison
+            st.markdown("### 🏢 Sector Performance Comparison")
+            
+            # Fetch sector performance data
+            with st.spinner("Loading sector comparison data..."):
+                sector_performance = fetch_sector_performance()
+            
+            if sector_performance:
+                col1, col2 = st.columns([2, 1])
+                
+                with col1:
+                    sector_chart = create_sector_comparison_chart(sector_performance, sector)
+                    if sector_chart:
+                        st.plotly_chart(sector_chart, use_container_width=True)
+                
+                with col2:
+                    st.markdown("#### Stock Details")
+                    st.metric("Sector", sector)
+                    st.metric("Industry", industry)
+                    country = info.get('country', 'N/A')
+                    st.metric("Country", country)
+                    
+                    # Show sector rank
+                    if sector in sector_performance:
+                        stock_sector_return = sector_performance[sector]
+                        sorted_sectors = sorted(sector_performance.items(), key=lambda x: x[1], reverse=True)
+                        rank = [i for i, (s, _) in enumerate(sorted_sectors, 1) if s == sector][0]
+                        total = len(sorted_sectors)
+                        
+                        st.markdown(f"**Sector Rank:** {rank} of {total}")
+                        st.markdown(f"**1Y Return:** {stock_sector_return:.1f}%")
+                        
+                        if rank <= total // 3:
+                            st.success("🟢 Top performing sector")
+                        elif rank <= 2 * total // 3:
+                            st.info("🟡 Mid-tier sector performance")
+                        else:
+                            st.warning("🔴 Lower performing sector")
+            else:
+                # Fallback if sector data unavailable
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    st.metric("Sector", sector)
+                with col2:
+                    st.metric("Industry", industry)
+                with col3:
+                    country = info.get('country', 'N/A')
+                    st.metric("Country", country)
+            
+            st.markdown("---")
+            
+            # Technical Indicators
+            with st.expander("📊 Technical Analysis", expanded=False):
+                st.markdown("### Technical Indicators")
+                
+                if not hist.empty and len(hist) > 200:
+                    # Create technical indicators chart
+                    tech_chart = create_technical_indicators_chart(hist)
+                    st.plotly_chart(tech_chart, use_container_width=True)
+                    
+                    # Interpretation guide
+                    col1, col2, col3 = st.columns(3)
+                    
+                    with col1:
+                        st.markdown("**Moving Averages**")
+                        st.markdown("""
+                        - **SMA 50** (orange): Short-term trend
+                        - **SMA 200** (red): Long-term trend
+                        - Price above MA = bullish
+                        - Price below MA = bearish
+                        """)
+                    
+                    with col2:
+                        st.markdown("**RSI (Relative Strength Index)**")
+                        current_rsi = calculate_rsi(hist['Close']).iloc[-1]
+                        st.markdown(f"**Current RSI:** {current_rsi:.2f}")
+                        if current_rsi > 70:
+                            st.warning("⚠ Overbought - potential pullback")
+                        elif current_rsi < 30:
+                            st.success("✓ Oversold - potential bounce")
+                        else:
+                            st.info("○ Neutral zone")
+                    
+                    with col3:
+                        st.markdown("**MACD**")
+                        macd_line, signal_line, _ = calculate_macd(hist['Close'])
+                        current_macd = macd_line.iloc[-1]
+                        current_signal = signal_line.iloc[-1]
+                        
+                        if current_macd > current_signal:
+                            st.success("✓ Bullish signal")
+                        else:
+                            st.warning("⚠ Bearish signal")
+                        st.markdown(f"MACD: {current_macd:.2f}")
+                        st.markdown(f"Signal: {current_signal:.2f}")
+                else:
+                    st.warning("Insufficient data for technical analysis. Need at least 200 trading days.")
+            
+            st.markdown("---")
+            
+            # Download Data
+            st.markdown("### 📥 Export Data")
+            
+            # Prepare comprehensive data for download
+            download_data = metrics_df.copy()
+            
+            # Add dividend data if available
+            if dividend_df is not None:
+                dividend_df_renamed = dividend_df.copy()
+                dividend_df_renamed.columns = ['Metric', 'Value']
+                download_data = pd.concat([download_data, dividend_df_renamed], ignore_index=True)
+            
+            # Add score and rating
+            score_data = pd.DataFrame({
+                'Metric': ['Investment Score', 'Rating', 'Risk Level'],
+                'Value': [f"{score}/100", rating, risk_level]
+            })
+            download_data = pd.concat([score_data, download_data], ignore_index=True)
+            
+            # Add company info
+            info_data = pd.DataFrame({
+                'Metric': ['Company', 'Symbol', 'Sector', 'Industry', 'Country'],
+                'Value': [company_name, symbol, sector, industry, country]
+            })
+            download_data = pd.concat([info_data, download_data], ignore_index=True)
+            
+            csv = download_data.to_csv(index=False)
+            
+            col1, col2 = st.columns([1, 3])
+            with col1:
+                st.download_button(
+                    label="📄 Download CSV",
+                    data=csv,
+                    file_name=f"{symbol}_analysis_{datetime.now().strftime('%Y%m%d')}.csv",
+                    mime="text/csv",
+                    use_container_width=True
+                )
+            
+            with col2:
+                st.info("Download complete financial analysis and metrics as CSV")
+            
+        else:
+            st.error(f"Unable to fetch data for {symbol}. Please check the symbol and try again.")
+
+elif analyze_button and compare_symbols and len(compare_symbols) >= 2:
+    # Multi-stock comparison mode
+    st.markdown("## 📊 Stock Comparison")
+    st.markdown(f"Comparing {len(compare_symbols)} stocks side-by-side")
+    
+    with st.spinner("Fetching data for all stocks..."):
+        # Fetch data for all stocks
+        stock_data = {}
+        for sym in compare_symbols:
+            stock, info, hist = fetch_stock_data(sym)
+            if info and hist is not None and not hist.empty:
+                stock_data[sym] = {
+                    'stock': stock,
+                    'info': info,
+                    'hist': hist,
+                    'score': calculate_score(info)[0],
+                    'rating': get_score_rating(calculate_score(info)[0])[0]
+                }
+        
+        if not stock_data:
+            st.error("Unable to fetch data for the provided symbols. Please check and try again.")
+        else:
+            st.markdown("---")
+            
+            # Comparison Score Cards
+            st.markdown("### 🎯 Investment Scores Comparison")
+            cols = st.columns(len(stock_data))
+            
+            for idx, (sym, data) in enumerate(stock_data.items()):
+                with cols[idx]:
+                    score = data['score']
+                    rating, color_class, emoji = get_score_rating(score)
+                    company_name = data['info'].get('shortName', sym)
+                    
+                    st.markdown(f"""
+                    <div class="score-card {color_class}">
+                        <h3>{sym}</h3>
+                        <p style="font-size: 0.9rem; margin: 0;">{company_name}</p>
+                        <h1>{emoji}</h1>
+                        <h2>{score}/100</h2>
+                        <h3>{rating}</h3>
+                    </div>
+                    """, unsafe_allow_html=True)
+            
+            st.markdown("---")
+            
+            # Price Comparison Chart
+            st.markdown("### 📈 Price Performance Comparison (Normalized)")
+            
+            fig = go.Figure()
+            
+            for sym, data in stock_data.items():
+                hist = data['hist']
+                # Normalize to 100 at start
+                normalized_prices = (hist['Close'] / hist['Close'].iloc[0]) * 100
+                
+                fig.add_trace(go.Scatter(
+                    x=hist.index,
+                    y=normalized_prices,
+                    mode='lines',
+                    name=sym,
+                    line=dict(width=2)
+                ))
+            
+            fig.update_layout(
+                title="1-Year Price Performance (Base 100)",
+                xaxis_title="Date",
+                yaxis_title="Indexed Price (Base 100)",
+                hovermode='x unified',
+                template='plotly_white',
+                height=400,
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+            )
+            
+            st.plotly_chart(fig, use_container_width=True)
+            
+            st.markdown("---")
+            
+            # Key Metrics Comparison Table
+            st.markdown("### 📊 Key Metrics Comparison")
+            
+            comparison_metrics = {
+                'Symbol': [],
+                'Current Price': [],
+                'Market Cap': [],
+                'P/E Ratio': [],
+                'Debt/Equity': [],
+                'Profit Margin': [],
+                'Revenue Growth': [],
+                'Dividend Yield': [],
+                'Beta': [],
+                'Score': []
+            }
+            
+            for sym, data in stock_data.items():
+                info = data['info']
+                comparison_metrics['Symbol'].append(sym)
+                
+                current_price = info.get('currentPrice') or info.get('regularMarketPrice')
+                comparison_metrics['Current Price'].append(f"${current_price:.2f}" if current_price else "N/A")
+                comparison_metrics['Market Cap'].append(format_large_number(info.get('marketCap')))
+                
+                pe_ratio = info.get('forwardPE') or info.get('trailingPE')
+                comparison_metrics['P/E Ratio'].append(f"{pe_ratio:.2f}" if pe_ratio else "N/A")
+                
+                debt_to_equity = info.get('debtToEquity')
+                comparison_metrics['Debt/Equity'].append(f"{debt_to_equity:.2f}" if debt_to_equity else "N/A")
+                
+                profit_margin = info.get('profitMargins')
+                comparison_metrics['Profit Margin'].append(f"{profit_margin*100:.2f}%" if profit_margin else "N/A")
+                
+                revenue_growth = info.get('revenueGrowth')
+                comparison_metrics['Revenue Growth'].append(f"{revenue_growth*100:.2f}%" if revenue_growth else "N/A")
+                
+                dividend_yield = info.get('dividendYield')
+                comparison_metrics['Dividend Yield'].append(f"{dividend_yield*100:.2f}%" if dividend_yield else "N/A")
+                
+                beta = info.get('beta')
+                comparison_metrics['Beta'].append(f"{beta:.2f}" if beta else "N/A")
+                
+                comparison_metrics['Score'].append(f"{data['score']}/100")
+            
+            comparison_df = pd.DataFrame(comparison_metrics)
+            st.dataframe(comparison_df, hide_index=True, use_container_width=True)
+            
+            st.markdown("---")
+            
+            # Sector Breakdown
+            st.markdown("### 🏢 Sector Breakdown")
+            
+            sector_data = {}
+            for sym, data in stock_data.items():
+                sector = data['info'].get('sector', 'Unknown')
+                if sector not in sector_data:
+                    sector_data[sector] = []
+                sector_data[sector].append(sym)
+            
+            cols = st.columns(min(len(sector_data), 3))
+            for idx, (sector, symbols) in enumerate(sector_data.items()):
+                with cols[idx % 3]:
+                    st.metric(sector, ", ".join(symbols))
+            
+            st.markdown("---")
+            
+            # Download Comparison Data
+            st.markdown("### 📥 Export Comparison Data")
+            
+            csv = comparison_df.to_csv(index=False)
+            
+            col1, col2 = st.columns([1, 3])
+            with col1:
+                st.download_button(
+                    label="📄 Download CSV",
+                    data=csv,
+                    file_name=f"stock_comparison_{datetime.now().strftime('%Y%m%d')}.csv",
+                    mime="text/csv",
+                    use_container_width=True
+                )
+            
+            with col2:
+                st.info("Download comparison data for all selected stocks")
+
+else:
+    # Welcome screen
+    st.info("👈 Select a stock from the sidebar or enter a custom symbol to begin analysis")
+    
+    st.markdown("### 🚀 How to Use")
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        st.markdown("""
+        **1. Choose a Stock**
+        - Quick pick from popular categories
+        - Or enter any symbol (TSX or NYSE)
+        - Canadian stocks: Add .TO (e.g., TD.TO)
+        
+        **2. Analyze**
+        - Click 'Analyze Stock' button
+        - View comprehensive metrics
+        - Check investment score
+        """)
+    
+    with col2:
+        st.markdown("""
+        **3. Make Informed Decisions**
+        - Review color-coded ratings
+        - Check risk indicators
+        - Analyze dividend information
+        - Download data for records
+        
+        **4. Track Your Investments**
+        - Export data as CSV
+        - Compare multiple stocks
+        - Monitor key metrics
+        """)
+    
+    st.markdown("---")
+    st.markdown("### 📊 Sample Analysis")
+    st.markdown("Try analyzing popular Wealthsimple stocks like:")
+    
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.markdown("**Canadian Banks**\n- TD.TO (TD Bank)\n- RY.TO (Royal Bank)\n- BMO.TO (Bank of Montreal)")
+    with col2:
+        st.markdown("**Canadian Blue Chips**\n- ENB.TO (Enbridge)\n- CNR.TO (CN Rail)\n- SHOP.TO (Shopify)")
+    with col3:
+        st.markdown("**US Tech Giants**\n- AAPL (Apple)\n- MSFT (Microsoft)\n- GOOGL (Google)")
